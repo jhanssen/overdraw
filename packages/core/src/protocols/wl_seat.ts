@@ -143,6 +143,15 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
   // (nested backend sends pointerLeave when it isn't). Gates repickPointer:
   // while outside, lastX/lastY are stale and nothing should gain focus.
   let pointerInside = false;
+  // Implicit pointer grab: a button press delivered to a client surface pins
+  // pointer focus to that surface until its last button is released, so a
+  // drag that leaves the surface keeps streaming motion (in that surface's
+  // local coords, possibly out of bounds) and delivers the release to the
+  // client that saw the press. The grab lapses on its own when anything else
+  // takes the pointer focus away (surface teardown, DnD, move/resize grab,
+  // host pointer leave) -- see implicitGrabActive.
+  let grabResource: Resource | null = null;
+  const grabButtons = new Set<number>();
   // Last-known modsDepressed mask, used to diff modifier-release events
   // for the binding chain's release callback path.
   let lastModsDepressed = 0;
@@ -897,6 +906,200 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
     try { km.fd.close(); } catch { /* already taken/closed */ }
   }
 
+  // True while the implicit grab still owns the pointer focus. A grab whose
+  // surface lost the focus (or was destroyed) is dropped here, so callers
+  // never act on a stale grab.
+  function implicitGrabActive(): boolean {
+    if (!grabResource) return false;
+    const f = ctx.state.seat?.focus;
+    if (f && f.surfaceRec.resource === grabResource && !grabResource.destroyed) return true;
+    grabResource = null;
+    grabButtons.clear();
+    return false;
+  }
+
+  // The grabbed surface as a hit for (x, y). Uses the fresh pick when the
+  // point is over the grabbed surface (its rect may have moved), else the
+  // cached focus record.
+  function implicitGrabHit(x: number, y: number): SeatFocus | null {
+    const f = ctx.state.seat?.focus;
+    if (!f) return null;
+    const hit = pick(x, y);
+    return hit && hit.surfaceRec.resource === f.surfaceRec.resource ? hit : f;
+  }
+
+  // Deliver the pointer at (x, y): enter/leave on a surface change, else
+  // motion, then the focus-policy dispatch on a surface change. `ev` is the
+  // device event; null for a synthesized re-route (implicit grab end), which
+  // carries no relative motion and reuses the last device time.
+  function routePointer(x: number, y: number, ev: InputEvent | null): void {
+    const seat = ctx.state.seat;
+    if (!seat) return;
+    const hit = implicitGrabActive() ? implicitGrabHit(x, y) : pick(x, y);
+    const prevPointerSurface = seat.focus?.surfaceId ?? null;
+    if (seat.focus && (!hit || hit.surfaceId !== seat.focus.surfaceId)) {
+      sendLeave(seat.focus);
+      seat.focus = null;
+    }
+    if (!hit) {
+      notifyPointerFocus(ctx, null);
+      if (prevPointerSurface !== null) {
+        dispatchFocus("pointer-leave", undefined, null);
+      }
+      return;
+    }
+    const { sx, sy } = surfaceLocalCoords(hit, x, y);
+    const isMotion = ev?.type === "pointerMotion";
+    if (!seat.focus) {
+      seat.focus = hit;
+      sendEnter(hit, sx, sy);
+    } else {
+      seat.focus = hit;
+      // Per-pointer frame group, in spec order: wl_pointer.motion
+      // (suppressed while a zwp_locked_pointer_v1 lock is active -- the
+      // cursor is frozen and the client reads deltas instead), then
+      // zwp_relative_pointer_v1.relative_motion for pointers that have
+      // one, then ONE wl_pointer.frame closing the group. The frame must
+      // go out even when only relative_motion was sent: frame-batching
+      // clients (Xwayland) hold events until the frame, so a locked
+      // pointer without frames starves X clients of all motion.
+      const locked = isPointerLocked(ctx);
+      for (const p of clientPointers(hit.clientId)) {
+        if (p.destroyed) continue;
+        let sentAny = false;
+        if (!locked) {
+          ctx.events.wl_pointer.send_motion(p, ev?.time ?? lastTime, sx, sy);
+          sentAny = true;
+          if (INPUT_DBG) dbgCounters.absOut += 1;
+        }
+        // Relative deltas ride real motion only (enter carries none).
+        if (isMotion && sendRelativeMotionTo(ctx, p, ev)) {
+          sentAny = true;
+        }
+        if (sentAny) pointerFrame(p);
+      }
+    }
+    if (INPUT_DBG && isMotion) dbgSummary(ctx, hit, ev);
+    // Pointer-constraints: track focus + (for region-gated locks) region
+    // entry so locks/confines activate on the right surface.
+    notifyPointerFocus(ctx, hit.surfaceId);
+    if (isMotion) notifyPointerMotion(ctx);
+    // Focus dispatch only on surface change (coarse event), not per
+    // motion within the same surface. Keyboard focus / activation
+    // target the root toplevel, not the (possibly subsurface) hit.
+    if (prevPointerSurface !== hit.surfaceId && !isOverrideRedirect(hit.rootSurfaceId)) {
+      dispatchFocus("pointer-enter", hit.rootSurfaceId, hit.rootSurfaceId);
+    }
+  }
+
+  // The last grabbed button was released: hand the pointer to whatever is
+  // under it now, as if it had just moved there. No event when it is still
+  // over the grabbed surface.
+  function endImplicitGrab(): void {
+    grabResource = null;
+    grabButtons.clear();
+    const seat = ctx.state.seat;
+    if (!seat || seat.grab || seat.drag || !pointerInside) return;
+    const hit = pick(lastX, lastY);
+    if (hit && seat.focus && hit.surfaceRec.resource === seat.focus.surfaceRec.resource) {
+      seat.focus = hit;
+      return;
+    }
+    routePointer(lastX, lastY, null);
+  }
+
+  function routeButton(ev: InputEvent): void {
+    const seat = ctx.state.seat;
+    if (!seat) return;
+    // A press outside a grabbing popup dismisses it but is STILL
+    // delivered to whatever surface is under it. Swallowing the
+    // press makes the user click twice to interact with anything
+    // else (once to dismiss, once to act) -- and on the popup's
+    // own opener button (the GTK4 hamburger menu being the canonical
+    // case) the swallowed first click means the button never sees
+    // its toggle press, so the menu won't reopen. wlroots' popup
+    // grab follows the same model: the press is sent, the client
+    // dismisses the popup itself in response.
+    if (ev.pressed && ctx.state.grabbedPopup
+        && !pickPopup(lastX, lastY, contentViewAt(lastX, lastY))) {
+      ctx.state.dismissGrabbedPopup?.();
+    }
+    const button = ev.button ?? 0;
+
+    // Consult the binding chain. Press: dispatchPress (with the
+    // current mod mask). Release: dispatchRelease. The chain consumes
+    // (suppresses client forwarding) when a binding matches its press
+    // OR when a release participates in a held instance.
+    let consumed = false;
+    const chain = ctx.state.bindingChain;
+    if (chain && button !== 0) {
+      if (ev.pressed) {
+        const r = chain.dispatchPress({
+          kind: "button", mods: lastModsDepressed, button,
+        });
+        consumed = r.consume;
+      } else {
+        const r = chain.dispatchRelease({ kind: "button", button });
+        consumed = r.consume;
+      }
+    }
+    // Pointer-drag grabs (move/resize/camera-pan, hotkey- or
+    // client-initiated) set endOnButtonUp: the seat auto-ends the
+    // grab on the next button release. This must run BEFORE the
+    // consumed early-return -- the binding chain consumes a release
+    // that participates in a held chord instance (button up,
+    // modifier still down) and fires the binding's releaseAction
+    // only at instance end, so a drag gesture must end on the
+    // button lift here regardless.
+    if (seat.grab && !ev.pressed && seat.grab.endOnButtonUp) {
+      seat.endGrab();
+    }
+    if (consumed) return;
+
+    // While a grab is active, button events are not forwarded to the
+    // client (the user is manipulating compositor geometry, not the
+    // client). The binding chain still saw the event above, so the
+    // grab's release callback gets to fire normally.
+    if (seat.grab) return;
+
+    if (!seat.focus) {
+      if (ev.pressed && mirrorUnderPointer !== null) {
+        ctx.state.bus?.emit(POINTER_EVENT.pressed, { surfaceId: mirrorUnderPointer });
+      }
+      return;
+    }
+    const serial = ctx.state.serial();
+    const state = ev.pressed ? 1 : 0;
+    for (const p of clientPointers(seat.focus.clientId)) {
+      if (p.destroyed) continue;
+      ctx.events.wl_pointer.send_button(p, serial, ev.time, button, state);
+      pointerFrame(p);
+    }
+    if (ev.pressed) {
+      // Arm the implicit grab before the focus dispatch and raise below:
+      // either may repick the pointer, which must not move it off the
+      // pressed surface.
+      if (!implicitGrabActive()) grabResource = seat.focus.surfaceRec.resource;
+      grabButtons.add(button);
+      const rootId = seat.focus.rootSurfaceId ?? seat.focus.surfaceId;
+      // Deliberate pointer intent, independent of any focus change:
+      // under follow-pointer the clicked window is usually already
+      // focused (the hover did it), so a press produces no focus
+      // edge -- consumers that react to clicks (e.g. the canvas strip
+      // centering on the clicked column) need this signal.
+      ctx.state.bus?.emit(POINTER_EVENT.pressed, { surfaceId: rootId });
+      if (!isOverrideRedirect(rootId)) dispatchFocus("pointer-button", rootId, rootId);
+      // Click-to-raise: a press on a toplevel's content surface
+      // raises it (and its modal subtree, redirecting up the
+      // chain if the press landed on a modal dialog). Focus and
+      // raise are decoupled here on purpose; a pointer-follows-
+      // focus policy can still walk over windows without
+      // reordering them. Raise targets the root toplevel, not a
+      // subsurface the press may have landed on.
+      ctx.state.wm?.raiseWindow(rootId);
+    }
+  }
+
   function handleInput(ev: InputEvent): void {
     const seat = ctx.state.seat;
     if (!seat) return;
@@ -953,59 +1156,7 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
         // in main.ts; harnesses that don't bring up cursor leave it
         // absent (the call is optional-chained).
         ctx.state.cursorKinematics?.update(x, y, ev.time ?? performance.now());
-        const hit = pick(x, y);
-        const prevPointerSurface = seat.focus?.surfaceId ?? null;
-        if (seat.focus && (!hit || hit.surfaceId !== seat.focus.surfaceId)) {
-          sendLeave(seat.focus);
-          seat.focus = null;
-        }
-        if (!hit) {
-          notifyPointerFocus(ctx, null);
-          if (prevPointerSurface !== null) {
-            dispatchFocus("pointer-leave", undefined, null);
-          }
-          return;
-        }
-        const { sx, sy } = surfaceLocalCoords(hit, x, y);
-        if (!seat.focus) {
-          seat.focus = hit;
-          sendEnter(hit, sx, sy);
-        } else {
-          // Per-pointer frame group, in spec order: wl_pointer.motion
-          // (suppressed while a zwp_locked_pointer_v1 lock is active -- the
-          // cursor is frozen and the client reads deltas instead), then
-          // zwp_relative_pointer_v1.relative_motion for pointers that have
-          // one, then ONE wl_pointer.frame closing the group. The frame must
-          // go out even when only relative_motion was sent: frame-batching
-          // clients (Xwayland) hold events until the frame, so a locked
-          // pointer without frames starves X clients of all motion.
-          const locked = isPointerLocked(ctx);
-          for (const p of clientPointers(hit.clientId)) {
-            if (p.destroyed) continue;
-            let sentAny = false;
-            if (!locked) {
-              ctx.events.wl_pointer.send_motion(p, ev.time, sx, sy);
-              sentAny = true;
-              if (INPUT_DBG) dbgCounters.absOut += 1;
-            }
-            // Relative deltas ride real motion only (enter carries none).
-            if (ev.type === "pointerMotion" && sendRelativeMotionTo(ctx, p, ev)) {
-              sentAny = true;
-            }
-            if (sentAny) pointerFrame(p);
-          }
-        }
-        if (INPUT_DBG && ev.type === "pointerMotion") dbgSummary(ctx, hit, ev);
-        // Pointer-constraints: track focus + (for region-gated locks) region
-        // entry so locks/confines activate on the right surface.
-        notifyPointerFocus(ctx, hit.surfaceId);
-        if (ev.type === "pointerMotion") notifyPointerMotion(ctx);
-        // Focus dispatch only on surface change (coarse event), not per
-        // motion within the same surface. Keyboard focus / activation
-        // target the root toplevel, not the (possibly subsurface) hit.
-        if (prevPointerSurface !== hit.surfaceId && !isOverrideRedirect(hit.rootSurfaceId)) {
-          dispatchFocus("pointer-enter", hit.rootSurfaceId, hit.rootSurfaceId);
-        }
+        routePointer(x, y, ev);
         break;
       }
       case "pointerLeave": {
@@ -1025,88 +1176,10 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
         break;
       }
       case "pointerButton": {
-        // A press outside a grabbing popup dismisses it but is STILL
-        // delivered to whatever surface is under it. Swallowing the
-        // press makes the user click twice to interact with anything
-        // else (once to dismiss, once to act) -- and on the popup's
-        // own opener button (the GTK4 hamburger menu being the canonical
-        // case) the swallowed first click means the button never sees
-        // its toggle press, so the menu won't reopen. wlroots' popup
-        // grab follows the same model: the press is sent, the client
-        // dismisses the popup itself in response.
-        if (ev.pressed && ctx.state.grabbedPopup
-            && !pickPopup(lastX, lastY, contentViewAt(lastX, lastY))) {
-          ctx.state.dismissGrabbedPopup?.();
-        }
-        const button = ev.button ?? 0;
-
-        // Consult the binding chain. Press: dispatchPress (with the
-        // current mod mask). Release: dispatchRelease. The chain consumes
-        // (suppresses client forwarding) when a binding matches its press
-        // OR when a release participates in a held instance.
-        let consumed = false;
-        const chain = ctx.state.bindingChain;
-        if (chain && button !== 0) {
-          if (ev.pressed) {
-            const r = chain.dispatchPress({
-              kind: "button", mods: lastModsDepressed, button,
-            });
-            consumed = r.consume;
-          } else {
-            const r = chain.dispatchRelease({ kind: "button", button });
-            consumed = r.consume;
-          }
-        }
-        // Pointer-drag grabs (move/resize/camera-pan, hotkey- or
-        // client-initiated) set endOnButtonUp: the seat auto-ends the
-        // grab on the next button release. This must run BEFORE the
-        // consumed early-return -- the binding chain consumes a release
-        // that participates in a held chord instance (button up,
-        // modifier still down) and fires the binding's releaseAction
-        // only at instance end, so a drag gesture must end on the
-        // button lift here regardless.
-        if (seat.grab && !ev.pressed && seat.grab.endOnButtonUp) {
-          seat.endGrab();
-        }
-        if (consumed) return;
-
-        // While a grab is active, button events are not forwarded to the
-        // client (the user is manipulating compositor geometry, not the
-        // client). The binding chain still saw the event above, so the
-        // grab's release callback gets to fire normally.
-        if (seat.grab) return;
-
-        if (!seat.focus) {
-          if (ev.pressed && mirrorUnderPointer !== null) {
-            ctx.state.bus?.emit(POINTER_EVENT.pressed, { surfaceId: mirrorUnderPointer });
-          }
-          return;
-        }
-        const serial = ctx.state.serial();
-        const state = ev.pressed ? 1 : 0;
-        for (const p of clientPointers(seat.focus.clientId)) {
-          if (p.destroyed) continue;
-          ctx.events.wl_pointer.send_button(p, serial, ev.time, button, state);
-          pointerFrame(p);
-        }
-        if (ev.pressed) {
-          const rootId = seat.focus.rootSurfaceId ?? seat.focus.surfaceId;
-          // Deliberate pointer intent, independent of any focus change:
-          // under follow-pointer the clicked window is usually already
-          // focused (the hover did it), so a press produces no focus
-          // edge -- consumers that react to clicks (e.g. the canvas strip
-          // centering on the clicked column) need this signal.
-          ctx.state.bus?.emit(POINTER_EVENT.pressed, { surfaceId: rootId });
-          if (!isOverrideRedirect(rootId)) dispatchFocus("pointer-button", rootId, rootId);
-          // Click-to-raise: a press on a toplevel's content surface
-          // raises it (and its modal subtree, redirecting up the
-          // chain if the press landed on a modal dialog). Focus and
-          // raise are decoupled here on purpose; a pointer-follows-
-          // focus policy can still walk over windows without
-          // reordering them. Raise targets the root toplevel, not a
-          // subsurface the press may have landed on.
-          ctx.state.wm?.raiseWindow(rootId);
-        }
+        const endsGrab = !ev.pressed && implicitGrabActive()
+          && grabButtons.delete(ev.button ?? 0) && grabButtons.size === 0;
+        routeButton(ev);
+        if (endsGrab) endImplicitGrab();
         break;
       }
       case "pointerAxis": {
@@ -1297,12 +1370,13 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
   // policy would let followRepick immediately overwrite that focus with
   // the window under the stationary cursor. No-op while a move/resize
   // grab or a DnD drag owns the pointer, or while the host pointer is
-  // outside the compositor.
+  // outside the compositor. Under an implicit grab the focus stays on the
+  // grabbed surface; only its surface-local position is refreshed.
   function repickPointer(opts?: { dispatchFocus?: boolean }): void {
     const dispatch = opts?.dispatchFocus !== false;
     const seat = ctx.state.seat;
     if (!seat || seat.grab || seat.drag || !pointerInside) return;
-    const hit = pick(lastX, lastY);
+    const hit = implicitGrabActive() ? implicitGrabHit(lastX, lastY) : pick(lastX, lastY);
     const prevPointerSurface = seat.focus?.surfaceId ?? null;
     if (seat.focus && (!hit || hit.surfaceId !== seat.focus.surfaceId)) {
       sendLeave(seat.focus);
