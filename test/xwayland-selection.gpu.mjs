@@ -298,3 +298,42 @@ test("wl -> X: PRIMARY selection round-trips",
       await c.teardown();
     }
   });
+
+// A data-control client (wl-copy, a clipboard manager) can own CLIPBOARD
+// without ever having keyboard focus. The bridge must ask it for the bytes
+// with that family's own `send` event: posting wl_data_source.send (opcode
+// 1) to a data-control source arrives there as `cancelled`, which drops
+// the clipboard instead of filling the paste.
+for (const family of ["ext", "zwlr"]) {
+  test(`wl -> X: a ${family} data-control source owns CLIPBOARD; X pastes it twice`,
+    { skip, timeout: 30000 }, async () => {
+      const c = await setupBridge();
+      let src;
+      const pastes = [];
+      try {
+        const PAYLOAD = `${family}-data-control-owns-clipboard`;
+        src = c.spawnClient(["--source", MIME, PAYLOAD], {
+          bin: buildBin(`${family}-data-control-client`),
+          readyMarker: `[${family}-dc-client] selection set`,
+        });
+        await src.ready;
+        // Let the bridge's X-side claim (SetSelectionOwner) round-trip.
+        await sleep(200);
+
+        for (let i = 0; i < 2; i++) {
+          const xPaste = spawnX11(X11_SEL,
+            ["--paste", "CLIPBOARD", MIME, "--timeout-ms", "5000"], c.display);
+          pastes.push(xPaste);
+          await xPaste.waitForLine(/received: [^\n]*\n/,
+            { what: `x paste ${i + 1} received`, timeoutMs: 6000 });
+          const m = xPaste.stdout.match(/received: (.*)/);
+          assert.equal(m[1].trim(), PAYLOAD,
+            `paste ${i + 1} from a ${family} data-control source; got "${m[1]}"`);
+        }
+      } finally {
+        for (const p of pastes) try { p.child.kill("SIGKILL"); } catch { /* ignore */ }
+        if (src) try { src.child.kill("SIGKILL"); } catch { /* ignore */ }
+        await c.teardown();
+      }
+    });
+}

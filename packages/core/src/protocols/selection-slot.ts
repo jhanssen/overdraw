@@ -8,7 +8,7 @@
 // modules keep only their handler wiring and family-specific extras (DnD,
 // data-control source-map adoption).
 
-import type { Resource, WaylandFd } from "../types.js";
+import type { EventsByInterface, Resource, WaylandFd } from "../types.js";
 import type { Ctx } from "./ctx.js";
 import { SELECTION_EVENT } from "../events/window-bus.js";
 
@@ -147,33 +147,43 @@ export function cancelDisplacedSource(
   }
 }
 
-// Forward a receive() request to the source backing an offer. Like
-// cancelDisplacedSource, the source may belong to any of the selection
-// protocols (a data-control client's source can own the clipboard that a
-// wl_data_device client pastes from), so the send event must be dispatched
-// by the resource's interface -- each family's `send` has a different
-// opcode, and posting through the wrong sender emits a different event
-// entirely on the recipient's interface.
+// Ask a source to write `mimeType` into `fd`. Like cancelDisplacedSource,
+// the source may belong to any of the selection protocols (a data-control
+// client's source can own the clipboard that a wl_data_device client or an
+// X client pastes from), so the send event is dispatched by the resource's
+// interface -- each family's `send` has a different opcode, and posting
+// through the wrong sender emits a different event entirely (a
+// wl_data_source send arrives at a data-control source as `cancelled`).
+// libwayland takes ownership of `fd` when the event is queued. Returns
+// false when the interface is not a selection source.
+export function sendToSource(
+  events: EventsByInterface, source: Resource, mimeType: string, fd: WaylandFd,
+): boolean {
+  switch (source.interfaceName) {
+    case "wl_data_source":
+      events.wl_data_source.send_send(source, mimeType, fd); return true;
+    case "zwp_primary_selection_source_v1":
+      events.zwp_primary_selection_source_v1.send_send(source, mimeType, fd); return true;
+    case "ext_data_control_source_v1":
+      events.ext_data_control_source_v1.send_send(source, mimeType, fd); return true;
+    case "zwlr_data_control_source_v1":
+      events.zwlr_data_control_source_v1.send_send(source, mimeType, fd); return true;
+  }
+  return false;
+}
+
+// Forward a receive() request to the source backing an offer.
 //
-// Fd ownership: send_send takes a dup (libwayland owns it once the event is
-// queued); the request fd itself is CLOSED here -- the dispatcher owns it
-// and nothing else will close it. A merely-taken fd would hold the
-// receiver's pipe write-end open forever, so the reading client never sees
-// EOF after the source finishes writing.
+// Fd ownership: the source gets a dup; the request fd itself is CLOSED
+// here -- the dispatcher owns it and nothing else will close it. A
+// merely-taken fd would hold the receiver's pipe write-end open forever, so
+// the reading client never sees EOF after the source finishes writing.
 export function forwardReceiveToSource(
   ctx: Ctx, source: Resource | null, mimeType: string, fd: WaylandFd,
 ): void {
   if (source && !source.destroyed) {
-    switch (source.interfaceName) {
-      case "wl_data_source":
-        ctx.events.wl_data_source.send_send(source, mimeType, fd.dup()); break;
-      case "zwp_primary_selection_source_v1":
-        ctx.events.zwp_primary_selection_source_v1.send_send(source, mimeType, fd.dup()); break;
-      case "ext_data_control_source_v1":
-        ctx.events.ext_data_control_source_v1.send_send(source, mimeType, fd.dup()); break;
-      case "zwlr_data_control_source_v1":
-        ctx.events.zwlr_data_control_source_v1.send_send(source, mimeType, fd.dup()); break;
-    }
+    const dup = fd.dup();
+    if (!sendToSource(ctx.events, source, mimeType, dup)) dup.close();
   }
   fd.close();
 }

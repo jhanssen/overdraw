@@ -19,8 +19,9 @@
 //     wl set_selection -> SetSelectionOwner on our owner window. xfixes
 //     self-notify caches the X timestamp. SelectionRequest from an X
 //     requestor: TARGETS / TIMESTAMP / MULTIPLE / data target. For data
-//     targets, allocate a pipe; wl_data_source.send_send takes the write
-//     end; we drain the read end on the libuv loop. Up to 64 KiB is sent
+//     targets, allocate a pipe; the owning source's `send` (by its
+//     protocol family) takes the write end; we drain the read end on the
+//     libuv loop. Up to 64 KiB is sent
 //     as one property; larger transfers switch to INCR (property type =
 //     INCR, value = total-size hint; subsequent chunks on each
 //     PropertyNotify(Delete) on the requestor's destination property).
@@ -37,6 +38,7 @@ import type { CompositorState } from "../protocols/ctx.js";
 import type { Addon, Resource } from "../types.js";
 import type { Xwm, XwmEventMsg } from "./xwm.js";
 import { SELECTION_EVENT } from "../events/window-bus.js";
+import { sendToSource } from "../protocols/selection-slot.js";
 import { log } from "../log.js";
 
 // 64 KiB. Above this, outgoing transfers switch to INCR.
@@ -731,15 +733,14 @@ export function startSelectionBridge(
       onDataOrEof();
     });
 
-    // Hand the write-fd to the wayland source. send_send expects a WaylandFd
-    // wrapper; the wire transfers the dup'd fd to the source client and
-    // closes its end here. Our `readFd` is independent (it's the other end
-    // of the kernel pipe).
+    // Hand the write-fd to the wayland source, on whichever selection
+    // protocol it speaks (a data-control client can own either slot). The
+    // wire transfers the fd to the source client; our `readFd` is the
+    // independent other end of the kernel pipe.
     const wrapped = addon.wrapFd(writeFd);
-    if (sel.wlSourceProtocol === "data") {
-      state.events?.wl_data_source.send_send(source, mime, wrapped);
-    } else {
-      state.events?.zwp_primary_selection_source_v1.send_send(source, mime, wrapped);
+    if (!state.events || !sendToSource(state.events, source, mime, wrapped)) {
+      wrapped.close();
+      destroyOutgoingTransfer(sel, transfer);   // refuses the request
     }
   }
 

@@ -216,8 +216,11 @@ Both directions are wired and tested end-to-end:
   replies. `SelectionRequest` from an X requestor: `TARGETS` is built
   from `state.dataSources[source].mimes`; `TIMESTAMP` echoes the
   cached timestamp; otherwise we allocate a pipe (`addon.makePipe`),
-  hand the write-fd to the wl source via `send_send`, drain the read
-  end on the libuv loop, and write the requestor's property. Above 64
+  hand the write-fd to the owning source via its own protocol's `send`
+  (`wl_data_source`, `zwp_primary_selection_source_v1`, or either
+  data-control family -- a data-control client can own either
+  selection), drain the read end on the libuv loop, and write the
+  requestor's property. Above 64
   KiB we switch to INCR (property type `INCR` + size hint; subsequent
   chunks on each `PropertyNotify(Delete)` on the requestor's
   destination property, observed via `addon.xwmSelectWindowEvents(req,
