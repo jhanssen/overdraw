@@ -8,7 +8,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { setupCompositor, canRunGpu, buildBin, pixelAt, pixelMatches } from "./harness.mjs";
+import { setupCompositor, canRunGpu, buildBin, pixelAt, pixelMatches, pointerMotion } from "./harness.mjs";
 
 const skip = canRunGpu() ? false : "needs GPU (no render node / dawn.node)";
 const OUT = { width: 1280, height: 720 };
@@ -166,6 +166,49 @@ test("XRGB (opaque-format) child composites opaque over its parent, ignoring the
     // The parent's green must not bleed through: alpha=0 blending would give
     // green≈255 (yellow). Opaque keeps it ≈0.
     assert.ok(got[1] <= 8, `green channel must be ~0 (no parent bleed-through); got ${got}`);
+  } finally {
+    await c.teardown();
+  }
+});
+
+// wl_subsurface.set_position is relative to the parent's surface origin. A
+// CSD parent with a window geometry inset by (GM, GM) is placed with its
+// geometry rect at the window rect, so its surface origin -- and the child --
+// sit GM above-left of where a geometry-relative offset would put them. The
+// child must be drawn AND hit-tested at the surface-relative spot; the
+// geometry-relative spot is plain parent.
+test("subsurface under a window geometry composites and takes input at the surface-relative offset", { skip }, async () => {
+  const c = await setupCompositor({ headless: OUT });
+  try {
+    const pColor = 0xff0000ff, cColor = 0xff00ff00; // parent blue, child green
+    const PW = 300, PH = 200, GM = 40, CW = 30, CH = 30, OX = 50, OY = 50;
+    const cl = c.spawnClient(
+      ["--parent", `${PW}x${PH}`, "--child", `${CW}x${CH}`, "--offset", `${OX}x${OY}`,
+       "--geometry", `${GM}x${GM}`,
+       "--parent-color", pColor.toString(16), "--child-color", cColor.toString(16)],
+      { bin: SUB_BIN, readyMarker: "[subsurface-client] mapped" });
+    await cl.ready;
+
+    const snap = await c.waitFor(c.query, (s) => s.windows.length >= 1, { what: "parent window" });
+    const parentId = snap.windows[0].surfaceId;
+    const p = snap.windows[0].rect;
+
+    const childCx = p.x - GM + OX + (CW >> 1), childCy = p.y - GM + OY + (CH >> 1);
+    const wrongCx = p.x + OX + (CW >> 1), wrongCy = p.y + OY + (CH >> 1);
+    const bgraChild = argbToBgra(cColor);
+    const frame = await readWhen(c, { x: childCx, y: childCy, bgra: bgraChild });
+    assert.ok(pixelMatches(pixelAt(frame, OUT.width, childCx, childCy), bgraChild, 4),
+      `child color at the surface-relative offset; got ${pixelAt(frame, OUT.width, childCx, childCy)}`);
+    assert.ok(pixelMatches(pixelAt(frame, OUT.width, wrongCx, wrongCy), argbToBgra(pColor), 4),
+      `parent color at the geometry-relative offset; got ${pixelAt(frame, OUT.width, wrongCx, wrongCy)}`);
+
+    pointerMotion(c.addon, childCx, childCy);
+    const onChild = await c.waitFor(c.query, (s) => s.pointerFocus !== null, { what: "pointer focus" });
+    assert.notEqual(onChild.pointerFocus, parentId, "pointer over the drawn child focuses the child");
+    pointerMotion(c.addon, wrongCx, wrongCy);
+    const onParent = await c.waitFor(c.query, (s) => s.pointerFocus === parentId,
+      { what: "pointer focus on parent" });
+    assert.equal(onParent.pointerFocus, parentId);
   } finally {
     await c.teardown();
   }

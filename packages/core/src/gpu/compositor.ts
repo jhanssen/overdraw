@@ -1861,13 +1861,20 @@ export class JsCompositor implements CompositorSink {
   }
 
   // Re-place `parentId`'s direct subsurface children from (px, py) = the
-  // parent's absolute top-left; each child recurses through setSurfaceLayout,
+  // parent's placed top-left; each child recurses through setSurfaceLayout,
   // so nested subsurfaces follow too. Children are content-sized (w/h 0).
+  // Subsurface offsets are relative to the parent's surface origin, which for
+  // a parent with a window geometry sits geometry.(x, y) above-left of the
+  // placed rect (the placed rect IS the geometry rect). Must match
+  // surface-hit-test.ts or input lands beside the drawn subsurface.
   private cascadeSubsurfaceLayout(parentId: number, px: number, py: number): void {
     const acc = this.subsurfaceAccessor;
     if (!acc) return;
+    const geom = this.surfaces.get(parentId)?.geometry;
+    const ox = px - (geom?.x ?? 0);
+    const oy = py - (geom?.y ?? 0);
     for (const c of acc.children(parentId)) {
-      this.setSurfaceLayout(c.id, px + c.offX, py + c.offY, 0, 0);
+      this.setSurfaceLayout(c.id, ox + c.offX, oy + c.offY, 0, 0);
     }
   }
 
@@ -2157,8 +2164,10 @@ export class JsCompositor implements CompositorSink {
       || (!!cur && !!geom && cur.x === geom.x && cur.y === geom.y
           && cur.width === geom.width && cur.height === geom.height);
     if (same) return;
+    const originMoved = (cur?.x ?? 0) !== (geom?.x ?? 0) || (cur?.y ?? 0) !== (geom?.y ?? 0);
     s.geometry = geom;
     this.damageSurface(id);
+    if (originMoved) this.cascadeSubsurfaceLayout(id, s.x, s.y);
   }
 
   // Per-surface render-state setters (core-plugin-api.md §1). Cheap: they

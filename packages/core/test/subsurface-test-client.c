@@ -6,6 +6,11 @@
 //
 // Usage: subsurface-test-client --socket NAME [--parent WxH] [--child WxH]
 //        [--offset XxY] [--parent-color AARRGGBB] [--child-color AARRGGBB]
+//        [--geometry MXxMY]
+//
+// --geometry declares an xdg window geometry inset by (MX, MY) on every side
+// of the parent buffer, like a CSD client with a shadow margin. The child's
+// --offset stays relative to the parent's surface (buffer) origin.
 
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -87,6 +92,7 @@ int main(int argc, char** argv) {
     int step = 0;   // --step: gate the parent commit on a stdin line (timing test)
     int child_xrgb = 0;  // --child-xrgb: commit the CHILD as XRGB8888 (opaque format,
                          // don't-care alpha byte) instead of ARGB8888
+    int GMX = -1, GMY = -1;  // --geometry margin; -1 = no window geometry
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) socket = argv[++i];
@@ -98,6 +104,7 @@ int main(int argc, char** argv) {
         else if (strcmp(argv[i], "--sync") == 0) sync = 1;
         else if (strcmp(argv[i], "--step") == 0) step = 1;
         else if (strcmp(argv[i], "--child-xrgb") == 0) child_xrgb = 1;
+        else if (strcmp(argv[i], "--geometry") == 0 && i + 1 < argc) sscanf(argv[++i], "%dx%d", &GMX, &GMY);
     }
     if (!socket) { fprintf(stderr, "usage: %s --socket NAME [--sync] [--step] [...]\n", argv[0]); return 2; }
 
@@ -125,6 +132,8 @@ int main(int argc, char** argv) {
     struct xdg_toplevel* toplevel = xdg_surface_get_toplevel(xs);
     xdg_toplevel_add_listener(toplevel, &tlListener, NULL);
     xdg_toplevel_set_title(toplevel, "subsurface-test");
+    if (GMX >= 0 && GMY >= 0)
+        xdg_surface_set_window_geometry(xs, GMX, GMY, PW - 2 * GMX, PH - 2 * GMY);
     wl_surface_commit(parent);          // map: triggers configure
     wl_display_roundtrip(display);
 

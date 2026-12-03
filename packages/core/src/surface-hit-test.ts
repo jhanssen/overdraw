@@ -118,20 +118,21 @@ export function hitTestSurfaceTree(
   x: number, y: number,
 ): SurfaceHit | null {
   if (root.resource.destroyed) return null;
+  // Surface-local coords (input regions, subsurface offsets) are relative to
+  // the root's surface origin. For a CSD root that declared a window geometry,
+  // that origin sits geom.(x,y) above-left of the on-screen content rect (the
+  // shadow margin) -- the same offset the seat adds when it delivers
+  // wl_pointer coords and the compositor subtracts when it places
+  // subsurfaces. Subsurfaces carry no geometry (offset 0).
+  const geom = root.xdgSurface?.geometry;
+  const originX = rootRect.x - (geom ? geom.x : 0);
+  const originY = rootRect.y - (geom ? geom.y : 0);
   // Descendants are above the root, so check them first.
-  const childHit = hitTestSubsurfaces(state, root.resource, rootRect.x, rootRect.y, x, y);
+  const childHit = hitTestSubsurfaces(state, root.resource, originX, originY, x, y);
   if (childHit) return childHit;
   // Then the root itself.
   if (x < rootRect.x || x >= rootRect.x + rootRect.width) return null;
   if (y < rootRect.y || y >= rootRect.y + rootRect.height) return null;
-  // The input region is in surface-local (buffer) coords. For a CSD root that
-  // declared a window geometry, the buffer origin sits geom.(x,y) above-left of
-  // the on-screen content rect (the shadow margin), so the surface-local point
-  // is (point - rootRect) + geom offset -- the same offset the seat adds when
-  // it delivers wl_pointer coords. Subsurfaces carry no geometry (offset 0).
-  const geom = root.xdgSurface?.geometry;
-  const gx = geom ? geom.x : 0;
-  const gy = geom ? geom.y : 0;
-  if (!inputRegionAccepts(root, (x - rootRect.x) + gx, (y - rootRect.y) + gy)) return null;
+  if (!inputRegionAccepts(root, x - originX, y - originY)) return null;
   return { surfaceRec: root, rect: rootRect };
 }

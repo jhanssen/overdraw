@@ -232,6 +232,34 @@ test('root input region is hit-tested with the window-geometry offset', () => {
   assert.ok(mid, 'center must hit');
 });
 
+// wl_subsurface.set_position is relative to the parent's SURFACE origin, not
+// its window-geometry rect. A CSD root placed with its geometry rect at
+// (100, 100) has its surface origin at (100 - GX, 100 - GY), so a subsurface
+// at (OX, OY) sits at (100 - GX + OX, 100 - GY + OY). The compositor places
+// it there too (cascadeSubsurfaceLayout); the two must agree.
+test('subsurface offset is relative to the surface origin under a window geometry', () => {
+  const state = {};
+  const GX = 40, GY = 30, GW = 300, GH = 200;
+  const root = makeSurface(state, 1, { bufW: GX + GW + 40, bufH: GY + GH + 40 });
+  root.xdgSurface = { geometry: { x: GX, y: GY, width: GW, height: GH } };
+  const OX = 60, OY = 50, CW = 20, CH = 20;
+  const child = makeSurface(state, 2, { bufW: CW, bufH: CH });
+  attachSub(state, root, child, OX, OY);
+  const rect = { x: 100, y: 100, width: GW, height: GH };
+
+  const cx = 100 - GX + OX, cy = 100 - GY + OY;
+  const hit = hitTestSurfaceTree(state, root, rect, cx + 5, cy + 5);
+  assert.ok(hit);
+  assert.equal(hit.surfaceRec.id, 2);
+  assert.deepEqual(hit.rect, { x: cx, y: cy, width: CW, height: CH });
+
+  // Where the child would sit if the offset were taken from the geometry
+  // rect instead: that is plain root content.
+  const wrong = hitTestSurfaceTree(state, root, rect, 100 + OX + 5, 100 + OY + 5);
+  assert.ok(wrong);
+  assert.equal(wrong.surfaceRec.id, 1);
+});
+
 // --- size derivation ----------------------------------------------------
 
 test('subsurface with no committed buffer is skipped', () => {
