@@ -73,13 +73,13 @@ function spawnX11(bin, args, display) {
 
 // Set up: compositor + Xwayland + XWM + selection bridge. Returns a context
 // with .display (X display string) and a teardown.
-async function setupBridge() {
+async function setupBridge(bridgeOptions = {}) {
   const c = await setupCompositor({ headless: { width: 800, height: 600 } });
   const handle = await startXwayland(c.addon, {
     waylandDisplay: c.sock, enableWm: true, displayNumber: nextXDisplay(),
   });
   const xwm = startXwm(c.state, c.addon, handle.wmFd);
-  const bridge = startSelectionBridge(c.state, c.addon, xwm);
+  const bridge = startSelectionBridge(c.state, c.addon, xwm, bridgeOptions);
   c.state.onWlSelectionChanged = bridge.onWlSelectionChanged;
   c.state.receiveForXSource = bridge.receiveForXSource;
   return {
@@ -337,3 +337,48 @@ for (const family of ["ext", "zwlr"]) {
       }
     });
 }
+
+// An X client with no focused window (xclip in a script or a terminal
+// program) claims CLIPBOARD. A data-control receiver needs no keyboard
+// focus either, so it sees exactly what the bridge publishes: nothing
+// under the default focus gate, the X client's bytes with the gate off.
+async function unfocusedXClaim(bridgeOptions, payload) {
+  const c = await setupBridge(bridgeOptions);
+  let xSource, recv;
+  try {
+    xSource = spawnX11(X11_SEL,
+      ["--source", "CLIPBOARD", MIME, payload, "--timeout-ms", "20000"], c.display);
+    await xSource.waitForLine(/selection-set/, { what: "x source claimed" });
+    // Let the xfixes notify and the TARGETS probe (when not gated) land.
+    await sleep(300);
+    recv = c.spawnClient(["--receive", MIME], {
+      bin: buildBin("ext-data-control-client"), readyMarker: "[ext-dc-client] device ready",
+    });
+    await recv.ready;
+    const code = await new Promise((resolve) => {
+      if (recv.child.exitCode !== null) resolve(recv.child.exitCode);
+      else recv.child.on("exit", (cd) => resolve(cd));
+    });
+    const m = recv.stdout.match(/\[ext-dc-client\] received: (.*)/);
+    return { code, received: m ? m[1].trim() : null, stdout: recv.stdout };
+  } finally {
+    if (recv) try { recv.child.kill("SIGKILL"); } catch { /* ignore */ }
+    if (xSource) try { xSource.child.kill("SIGKILL"); } catch { /* ignore */ }
+    await c.teardown();
+  }
+}
+
+test("X -> wl: an unfocused X client's CLIPBOARD claim is gated by default",
+  { skip, timeout: 30000 }, async () => {
+    const r = await unfocusedXClaim({}, "unfocused-x-gated");
+    assert.equal(r.received, null,
+      `the focus gate should keep an unfocused X claim off the wayland side; stdout:\n${r.stdout}`);
+  });
+
+test("X -> wl: with requireFocus off, an unfocused X client's CLIPBOARD reaches wayland",
+  { skip, timeout: 30000 }, async () => {
+    const payload = "unfocused-x-accepted";
+    const r = await unfocusedXClaim({ requireFocus: false }, payload);
+    assert.equal(r.received, payload,
+      `unfocused X claim with requireFocus: false; stdout:\n${r.stdout}`);
+  });

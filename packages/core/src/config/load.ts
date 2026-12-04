@@ -201,7 +201,8 @@ function normalize(raw: unknown, path: string): ResolvedConfig {
   // the typical 0-9 range used by primary sessions); explicit null opts into
   // Xwayland's autopick from :0 upward.
   let xwayland: ResolvedConfig["xwayland"] =
-    { enabled: false, terminate: false, xwaylandPath: null, displayNumber: 50, scale: 0 };
+    { enabled: false, terminate: false, xwaylandPath: null, displayNumber: 50, scale: 0,
+      selectionRequiresFocus: true };
   if (cfg.xwayland !== undefined) {
     const x = cfg.xwayland;
     if (x === null || typeof x !== "object") fail("`xwayland` must be an object", path);
@@ -226,12 +227,16 @@ function normalize(raw: unknown, path: string): ResolvedConfig {
             || ((x.scale as number) > 0 && (x.scale as number) < 1))) {
       fail("`xwayland.scale` must be 0 (auto) or a number in 1..3 (fractional allowed)", path);
     }
+    if (x.selectionRequiresFocus !== undefined && typeof x.selectionRequiresFocus !== "boolean") {
+      fail("`xwayland.selectionRequiresFocus` must be a boolean", path);
+    }
     xwayland = {
       enabled: x.enabled ?? false,
       terminate: x.terminate ?? false,
       xwaylandPath: x.xwaylandPath ?? null,
       displayNumber: x.displayNumber === undefined ? 50 : x.displayNumber,
       scale: x.scale ?? 0,
+      selectionRequiresFocus: x.selectionRequiresFocus ?? true,
     };
   }
 

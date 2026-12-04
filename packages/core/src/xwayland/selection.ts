@@ -3,9 +3,11 @@
 // so a copy in an X client can be pasted into a Wayland client and vice
 // versa. No xcb here -- native owns the X11 wire; this is policy.
 //
-// Two directions, both gated on an X client being X-focused:
+// Two directions:
 //
-//   X owns -> Wayland pastes (incoming)
+//   X owns -> Wayland pastes (incoming). By default only while an X client
+//   is X-focused (see the focus gate below).
+//
 //     xfixes-selection-notify -> ConvertSelection(TARGETS) onto our owner
 //     window -> SelectionNotify -> read property -> resolve atoms to MIMEs
 //     -> publish state.xClipboardSource / xPrimarySource for the wl side
@@ -249,9 +251,17 @@ export interface SelectionBridge {
   receiveForXSource(kind: SelectionKind, mime: string, fd: number): boolean;
 }
 
+export interface SelectionBridgeOptions {
+  // Accept an X client's selection claim only while an X client has
+  // keyboard focus (config.xwayland.selectionRequiresFocus). Default true.
+  requireFocus?: boolean;
+}
+
 export function startSelectionBridge(
   state: CompositorState, addon: Addon, xwm: Xwm,
+  options: SelectionBridgeOptions = {},
 ): SelectionBridge {
+  const requireFocus = options.requireFocus ?? true;
   const atoms = readAtoms(xwm);
 
   // Bridge-owned windows: selection-owner windows + per-incoming-transfer
@@ -897,7 +907,7 @@ export function startSelectionBridge(
       publishXSource(sel);
       return;
     }
-    if (!xClientFocused()) {
+    if (requireFocus && !xClientFocused()) {
       sel.xSource = null;
       publishXSource(sel);
       return;

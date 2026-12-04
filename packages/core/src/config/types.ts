@@ -172,12 +172,18 @@ export interface OverdrawConfig {
   // Xwayland start (exactly -- a 1.5 output gives 1.5), clamped to [1,3].
   // >= 1 = explicit. Frozen for the Xwayland session; output hotplug
   // after start does not change it.
+  // `selectionRequiresFocus` (default true): an X client's CLIPBOARD /
+  // PRIMARY claim reaches wayland only while an X client has keyboard
+  // focus, so background X clients cannot take the selection. false
+  // accepts claims from any X client, including ones that never map a
+  // window (xclip / xsel in scripts and terminal programs).
   xwayland?: {
     enabled?: boolean;
     terminate?: boolean;
     xwaylandPath?: string;
     displayNumber?: number | null;
     scale?: number;
+    selectionRequiresFocus?: boolean;
   };
   // exec-once: commands launched detached at startup with WAYLAND_DISPLAY set
   // (and DISPLAY when Xwayland is enabled). A bare string runs via `sh -c`
@@ -332,6 +338,7 @@ export interface ResolvedConfig {
     displayNumber: number | null;
     // 0 = auto (ceil(max output scale) at start, clamped to [1,3]); 1..3 = explicit.
     scale: number;
+    selectionRequiresFocus: boolean;
   };
   // exec-once commands, normalized to direct command+args (bare strings become
   // `sh -c <string>`). Spawned detached at startup by main.ts.

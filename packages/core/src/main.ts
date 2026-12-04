@@ -735,7 +735,8 @@ async function startXwaylandStack(): Promise<void> {
     // Selection bridge: mediates CLIPBOARD / PRIMARY between X clients
     // and wayland clients via wl_data_device / wp_primary_selection_v1.
     const { startSelectionBridge } = await import("./xwayland/selection.js");
-    xwaylandSelection = startSelectionBridge(st, addon, xwm);
+    xwaylandSelection = startSelectionBridge(st, addon, xwm,
+      { requireFocus: config.xwayland.selectionRequiresFocus });
     st.onWlSelectionChanged = xwaylandSelection.onWlSelectionChanged;
     st.receiveForXSource = xwaylandSelection.receiveForXSource;
     log.info("core", `Xwayland up; DISPLAY=${handle.display} (pid ${handle.pid})`);

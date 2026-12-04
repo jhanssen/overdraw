@@ -230,9 +230,12 @@ Per-requestor stale-transfer purge: a second SelectionRequest from the
 same requestor drops the previous transfer (real X apps only read the
 latest reply; leaving the prior pending hangs the bridge).
 
-Focus gate: the bridge only probes `TARGETS` when an X client is
-X-focused. This avoids minting wayland-side X-backed sources for X
-clients running in the background.
+Focus gate: by default the bridge only probes `TARGETS` when an X
+client is X-focused. This avoids minting wayland-side X-backed sources
+for X clients running in the background. `config.xwayland.
+selectionRequiresFocus: false` drops the gate, so claims from X clients
+that never map a window (`xclip` / `xsel` in scripts and terminal
+programs) reach wayland too. The wayland-to-X direction is not gated.
 
 Atoms / native primitives added in Phase 4:
 - 11 atoms: `CLIPBOARD`, `PRIMARY`, `TARGETS`, `TIMESTAMP`, `INCR`,

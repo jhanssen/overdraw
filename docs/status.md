@@ -1527,7 +1527,9 @@ validated + resolved + consumed by the runtime + hotkey plugin.
   `_NET_STARTUP_ID` and `_NET_WM_ICON` are parsed and exposed via
   `XwmStateView.{startupIdOf,iconsOf}`. Production wiring:
   `config.xwayland.enabled` (default false) opts in;
-  `config.xwayland.displayNumber` (default 50) selects the X display.
+  `config.xwayland.displayNumber` (default 50) selects the X display;
+  `config.xwayland.selectionRequiresFocus` (default true) gates X
+  selection claims on an X client having keyboard focus.
   Autopick rejected upstream (would otherwise steal `:0` from a live
   host session). 23 GPU tests + 80 GPU-free unit tests cover the
   surface. DnD and `xwayland-keyboard-grab` are the remaining Phase 5

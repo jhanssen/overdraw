@@ -307,6 +307,29 @@ test('xwayland.scale: defaults to 0 (auto), accepts 0..3, rejects others', async
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('xwayland.selectionRequiresFocus: defaults to true, accepts booleans, rejects others', async () => {
+  const dir = tmp();
+  const write = (src) => {
+    const p = join(dir, `cfg-${Math.random().toString(36).slice(2)}.mjs`);
+    writeFileSync(p, src);
+    return p;
+  };
+  let c = await loadConfig(write('export default {}'));
+  assert.equal(c.xwayland.selectionRequiresFocus, true);
+  c = await loadConfig(write('export default { xwayland: { enabled: true } }'));
+  assert.equal(c.xwayland.selectionRequiresFocus, true);
+  for (const v of [true, false]) {
+    c = await loadConfig(write(`export default { xwayland: { selectionRequiresFocus: ${v} } }`));
+    assert.equal(c.xwayland.selectionRequiresFocus, v);
+  }
+  for (const bad of ['0', '"no"', 'null']) {
+    await assert.rejects(() => loadConfig(write(
+      `export default { xwayland: { selectionRequiresFocus: ${bad} } }`)),
+      /xwayland\.selectionRequiresFocus/);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('XDG resolution probes config.* and loads it', async () => {
   const base = tmp();
   mkdirSync(join(base, 'overdraw'), { recursive: true });
