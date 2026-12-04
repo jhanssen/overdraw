@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # Matches the supported toolchain (GCC 15, glibc of the prebuilt Dawn bundle).
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config \
+            libwayland-dev libgbm-dev libdrm-dev libxkbcommon-dev \
+            libxcb1-dev libxcb-composite0-dev libxcb-xfixes0-dev \
+            libinput-dev libseat-dev libudev-dev
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # test:gpu is not run: hosted runners have no GPU.
+      - run: npm run build
+
+      - run: npm run test:unit
