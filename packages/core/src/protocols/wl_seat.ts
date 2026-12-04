@@ -1519,12 +1519,26 @@ export default function makeSeat(ctx: Ctx, driver: FocusDriver): SeatHandler {
     clearFocusForSurface(surfaceId) {
       if (!seat0) return;
       const kf = seat0.kbFocus;
-      if (kf && (kf.surfaceId === surfaceId || kf.rootSurfaceId === surfaceId)) {
-        seat0.kbFocus = null;
-      }
+      const lostKeyboardFocus = kf !== null
+        && (kf.surfaceId === surfaceId || kf.rootSurfaceId === surfaceId);
+      if (lostKeyboardFocus) seat0.kbFocus = null;
       const pf = seat0.focus;
       if (pf && (pf.surfaceId === surfaceId || pf.rootSurfaceId === surfaceId)) {
         seat0.focus = null;
+      }
+      // The focused window is gone: let the focus policy pick the next
+      // one. It sees what is under the pointer now -- the surface is
+      // already out of the WM and the surface map, so the pick skips it.
+      // The pointer's own enter on that surface is left to the next repick.
+      if (lostKeyboardFocus) {
+        let under: number | null = null;
+        if (pointerInside) {
+          const mirror = mirrorUnderPointer;
+          const hit = pick(lastX, lastY);
+          mirrorUnderPointer = mirror;
+          under = hit && hit.rootSurfaceId !== surfaceId ? hit.rootSurfaceId : null;
+        }
+        dispatchFocus("window-unmapped", surfaceId, under);
       }
     },
   };

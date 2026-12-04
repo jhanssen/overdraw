@@ -753,7 +753,10 @@ namespace `'focus'`, priority 0): pointer always follows pointer;
 keyboard focus dispatched via the focus driver to the active plugin
 on coarse events. Bundled plugin implements `follow-pointer` (default)
 and `click-to-focus`, plus `focusOnMap`. Fire-and-forget; sequence-
-tagged dispatches discard stale results.
+tagged dispatches discard stale results. When the keyboard-focused
+window is torn down the seat dispatches `window-unmapped` with what is
+under the pointer after the window is gone; follow-pointer focuses that
+window, click-to-focus leaves focus empty.
 
 Cursor compositing end-to-end: `wl_pointer.set_cursor` +
 `wp_cursor_shape_v1` route through the compositor's software cursor

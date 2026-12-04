@@ -66,13 +66,15 @@ function addSurface(ctx, id) {
 
 function setup() {
   const { ctx, sent } = makeCtx();
-  const handler = makeSeat(ctx, noopDriver);
+  const dispatched = [];
+  const driver = { dispatch(args) { dispatched.push(args); }, settled: async () => {} };
+  const handler = makeSeat(ctx, driver);
   const seat = ctx.state.seat;
   const kb = res("wl_keyboard");
   handler.get_keyboard(res("wl_seat"), kb);
   const p = res("wl_pointer");
   handler.get_pointer(res("wl_seat"), p);
-  return { ctx, sent, seat, kb, p };
+  return { ctx, sent, seat, kb, p, dispatched };
 }
 
 // ---- keyboard leave -----------------------------------------------------
@@ -175,6 +177,32 @@ test("clearFocusForSurface matches by rootSurfaceId (subsurface focus, root dest
   s.seat.focus = { ...focusOn(sub), rootSurfaceId: root.id };
   s.seat.clearFocusForSurface(1);
   assert.equal(s.seat.focus, null);
+});
+
+test("clearFocusForSurface asks the focus policy for a successor when kb focus was on the surface", () => {
+  const s = setup();
+  addSurface(s.ctx, 1);
+  s.seat.applyKeyboardFocus(1);
+  s.dispatched.length = 0;
+  s.seat.clearFocusForSurface(1);
+  assert.equal(s.dispatched.length, 1);
+  const d = s.dispatched[0];
+  assert.equal(d.reason, "window-unmapped");
+  assert.equal(d.trigger, 1);
+  assert.equal(d.currentKeyboardFocus, null);
+  // The pointer never entered the seat here, so nothing is under it.
+  assert.equal(d.pointer.surfaceUnderPointer, null);
+});
+
+test("clearFocusForSurface does not dispatch when kb focus was elsewhere", () => {
+  const s = setup();
+  const a = addSurface(s.ctx, 1);
+  addSurface(s.ctx, 2);
+  s.seat.applyKeyboardFocus(2);
+  s.seat.focus = focusOn(a);
+  s.dispatched.length = 0;
+  s.seat.clearFocusForSurface(1);
+  assert.equal(s.dispatched.length, 0);
 });
 
 test("clearFocusForSurface leaves unrelated focus untouched", () => {

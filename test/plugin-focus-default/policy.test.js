@@ -159,16 +159,36 @@ test('window-mapped without trigger does NOT change focus (defensive)', () => {
 
 // ---- window-unmapped --------------------------------------------------------
 
-test('window-unmapped of the focused window clears focus', () => {
-  const r = decideFocus(FOLLOW, inputs('window-unmapped',
-    { trigger: 42, currentKb: 42 }));
-  assert.deepEqual(r, { keyboardFocus: null });
+test('window-unmapped of the focused window: follow-pointer focuses what is under the pointer', () => {
+  // The seat clears focus before dispatching, so currentKb is null.
+  assert.deepEqual(decideFocus(FOLLOW, inputs('window-unmapped',
+    { trigger: 42, currentKb: null, under: 7 })), { keyboardFocus: 7 });
+  // A plugin may ask while the closing window still holds focus.
+  assert.deepEqual(decideFocus(FOLLOW, inputs('window-unmapped',
+    { trigger: 42, currentKb: 42, under: 7 })), { keyboardFocus: 7 });
+});
+
+test('window-unmapped of the focused window: follow-pointer with nothing under the pointer clears focus', () => {
+  assert.deepEqual(decideFocus(FOLLOW, inputs('window-unmapped',
+    { trigger: 42, currentKb: 42, under: null })), { keyboardFocus: null });
+  // The unmapped window itself is never a target.
+  assert.deepEqual(decideFocus(FOLLOW, inputs('window-unmapped',
+    { trigger: 42, currentKb: null, under: 42 })), { keyboardFocus: null });
+});
+
+test('window-unmapped of the focused window: click-to-focus clears focus, ignores the pointer', () => {
+  assert.deepEqual(decideFocus(CLICK, inputs('window-unmapped',
+    { trigger: 42, currentKb: 42, under: 7 })), { keyboardFocus: null });
+  assert.deepEqual(decideFocus(CLICK, inputs('window-unmapped',
+    { trigger: 42, currentKb: null, under: 7 })), {});
 });
 
 test('window-unmapped of a different window does NOT change focus', () => {
-  const r = decideFocus(FOLLOW, inputs('window-unmapped',
-    { trigger: 99, currentKb: 42 }));
-  assert.deepEqual(r, {});
+  for (const cfg of [FOLLOW, CLICK]) {
+    const r = decideFocus(cfg, inputs('window-unmapped',
+      { trigger: 99, currentKb: 42, under: 7 }));
+    assert.deepEqual(r, {});
+  }
 });
 
 // ---- explicit ---------------------------------------------------------------

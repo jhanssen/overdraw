@@ -96,9 +96,18 @@ export function decideFocus(config: FocusPluginConfig, inputs: FocusInputs): Foc
     }
 
     case "window-unmapped": {
-      // Clearing focus on close of the focused window leaves the desktop
-      // without a keyboard target until pointer-enter / explicit picks
-      // one. Choosing a next window is not this plugin's job.
+      // Focus already moved on to another window: leave it there.
+      if (inputs.currentKeyboardFocus !== null
+          && inputs.currentKeyboardFocus !== inputs.trigger) {
+        return {};
+      }
+      // Follow-pointer: whatever the pointer is over now takes focus, as
+      // if the pointer had just entered it; nothing under it clears focus.
+      if (policy === "follow-pointer") {
+        const under = inputs.pointer.surfaceUnderPointer;
+        return { keyboardFocus: under !== null && under !== inputs.trigger ? under : null };
+      }
+      // Click-to-focus: no target until the next click.
       if (inputs.trigger !== undefined && inputs.currentKeyboardFocus === inputs.trigger) {
         return { keyboardFocus: null };
       }
